@@ -9,30 +9,15 @@
 --
 -- rift doesn't pass counts to plugins, so `5<C-a>` only adds 1. Use
 -- `:Increment 5` or `:Decrement 5` instead.
-local M = {}
-
--- rift.replace_lines takes two undos (it deletes, then inserts), so from
--- Normal mode the edit goes inside a quick trip to Insert mode and a
--- single `u` undoes it.
-local function set_lines(s, e, lines)
-  local out = { table.unpack(lines) }
-  local wrap = rift.get_mode() == "normal"
-  if wrap then rift.exec_action("mode:insert") end
-  rift.replace_lines(s, e, out)
-  if wrap then rift.exec_action("mode:normal") end
-end
-
--- rift's columns count characters, but Lua strings are bytes. These convert
--- a column to a (1-based) byte index and back.
-local function char_to_byte(s, col) return utf8.offset(s, col + 1) or (#s + 1) end
-local function byte_to_char(s, b) return (utf8.len(s:sub(1, b - 1)) or (b - 1)) end
-
--- Maps go through `:lua` because that's when rift updates the cursor that
--- plugins see. Mapping `editor:run:Increment` directly would see the cursor
--- from before the last motion.
-local function map(mode, keys, name)
-  rift.map(mode, keys, string.format("editor:run:lua _rift_commands[%q].fn({})", name))
-end
+local M = {
+  name = "rift-increment",
+  version = "0.2.0",
+  api_level = 1,
+  options = {
+    increment = { type = "string", default = "<C-a>", desc = "Key that adds 1 (\"\" for none)" },
+    decrement = { type = "string", default = "<C-x>", desc = "Key that subtracts 1 (\"\" for none)" },
+  },
+}
 
 -- Every number on the line, in order, as { s, e, kind }. `s` and `e` are
 -- byte positions, and `s` includes any sign or 0x / 0b.
@@ -93,42 +78,38 @@ local function format_number(text, kind, delta)
 end
 
 function M.add(delta)
-  if rift.buf_kind() ~= "file" then return end
-  local row, col = rift.get_cursor()
-  local line = rift.get_lines(row, row)[1] or ""
-  local cur = char_to_byte(line, col)
+  local buf = rift.buf()
+  if buf:info().kind ~= "file" then return end
+  local win = rift.win()
+  local cur = win:cursor()
+  local row = cur.row
+  local line = buf:line(row)
+  -- Columns are 0-based bytes; `cur.col + 1` is the 1-based byte index.
   for _, num in ipairs(numbers(line)) do
-    if num.e >= cur then
+    if num.e >= cur.col + 1 then
       local text = line:sub(num.s, num.e)
       local new = format_number(text, num.kind, delta)
       local new_line = line:sub(1, num.s - 1) .. new .. line:sub(num.e + 1)
-      set_lines(row, row, { new_line })
-      rift.set_cursor(row, byte_to_char(new_line, num.s + #new - 1))
+      buf:set_lines(row, row, { new_line })
+      win:set_cursor({ row = row, col = num.s + #new - 2 })
       return
     end
   end
 end
 
-local defaults = {
-  increment = "<C-a>", -- false to disable
-  decrement = "<C-x>", -- false to disable
-}
-
 function M.setup(opts)
-  opts = opts or {}
-  local inc = opts.increment
-  if inc == nil then inc = defaults.increment end
-  local dec = opts.decrement
-  if dec == nil then dec = defaults.decrement end
-
-  rift.register_command("Increment", function(args)
-    M.add(tonumber(args[1]) or 1)
-  end, "Add N (default 1) to the number at or after the cursor")
-  rift.register_command("Decrement", function(args)
-    M.add(-(tonumber(args[1]) or 1))
-  end, "Subtract N (default 1) from the number at or after the cursor")
-  if inc then map("n", inc, "Increment") end
-  if dec then map("n", dec, "Decrement") end
+  rift.cmd.register("Increment", function(ctx)
+    M.add(tonumber(ctx.args[1]) or 1)
+  end, { desc = "Add N (default 1) to the number at or after the cursor" })
+  rift.cmd.register("Decrement", function(ctx)
+    M.add(-(tonumber(ctx.args[1]) or 1))
+  end, { desc = "Subtract N (default 1) from the number at or after the cursor" })
+  if opts.increment ~= "" then
+    rift.map.set("n", opts.increment, function() M.add(1) end, { desc = "Increment the number" })
+  end
+  if opts.decrement ~= "" then
+    rift.map.set("n", opts.decrement, function() M.add(-1) end, { desc = "Decrement the number" })
+  end
 end
 
 return M
